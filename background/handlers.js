@@ -155,11 +155,19 @@ export const pageHandlers = {
     return { challenge, credentialId: q.hello?.credentialId || null, rpId: q.hello?.rpId || chrome.runtime.id };
   },
 
-  async helloRegister({ credentialId, publicKey, alg, rpId }) {
+  async helloRegister({ credentialId, publicKey, alg, rpId, rpIdHash }) {
     await requireSession();
     if (![-7, -257].includes(alg) || typeof publicKey !== 'string' || typeof credentialId !== 'string') throw new VaultError('HELLO_UNSUPPORTED');
+    const hello = { credentialId, publicKey, alg, rpId: String(rpId || chrome.runtime.id) };
+    // The RP ID hash the authenticator reported at setup; later assertions must carry the same.
+    if (rpIdHash !== undefined) {
+      let ok = false;
+      try { ok = typeof rpIdHash === 'string' && fromB64(rpIdHash).length === 32; } catch { /* not base64 */ }
+      if (!ok) throw new VaultError('HELLO_UNSUPPORTED');
+      hello.rpIdHash = rpIdHash;
+    }
     const q = await quickConfig();
-    await localSet('quick', { ...q, hello: { credentialId, publicKey, alg, rpId: String(rpId || chrome.runtime.id) } });
+    await localSet('quick', { ...q, hello });
     if (!(await sessGet('quickSince'))) await sessSet('quickSince', Date.now());
     await touch();
     return { quick: await quickState() };
@@ -181,6 +189,11 @@ export const pageHandlers = {
     let ok;
     try { ok = await verifyAssertion(q.hello, ch.challenge, assertion || {}); } catch { ok = false; }
     if (!ok) { await quickFailed(); throw new VaultError('HELLO_FAILED'); }
+    if (!q.hello.rpIdHash) {
+      // A setup saved before rpIdHash was recorded: keep the hash this verified assertion carries.
+      const rpIdHash = toB64(fromB64(assertion.authenticatorData).slice(0, 32));
+      await localSet('quick', { ...q, hello: { ...q.hello, rpIdHash } });
+    }
     await quickUnlock();
     return {};
   },

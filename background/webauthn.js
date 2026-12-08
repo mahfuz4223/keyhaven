@@ -30,14 +30,21 @@ export function derToRaw(der) {
   return raw;
 }
 
+/**
+ * Check a Windows Hello assertion against the credential saved at setup.
+ * The RP ID hash is compared with the one the authenticator itself reported at setup
+ * (`hello.rpIdHash`), not with sha256(extension ID): Chrome on Windows does not always
+ * report that. Setups saved before rpIdHash was recorded skip this check; for them the
+ * signature by the saved key (over our challenge and our origin) is what binds the assertion.
+ */
 export async function verifyAssertion(hello, challengeB64, a) {
   const clientData = JSON.parse(new TextDecoder().decode(fromB64(a.clientDataJSON)));
   if (clientData.type !== 'webauthn.get') return false;
   if (clientData.challenge !== bytesToB64url(fromB64(challengeB64))) return false;
-  if (clientData.origin !== new URL(chrome.runtime.getURL('')).origin) return false;
+  if (clientData.origin !== chrome.runtime.getURL('').replace(/\/$/, '')) return false;
   const authData = fromB64(a.authenticatorData);
-  const rpHash = await sha256(new TextEncoder().encode(hello.rpId));
-  if (!sameBytes(authData.slice(0, 32), rpHash)) return false;
+  if (authData.length < 37) return false;
+  if (hello.rpIdHash && !sameBytes(authData.slice(0, 32), fromB64(hello.rpIdHash))) return false;
   const flags = authData[32];
   if (!(flags & 0x01) || !(flags & 0x04)) return false; // user present + user verified (PIN / face / finger)
   const signed = new Uint8Array([...authData, ...(await sha256(fromB64(a.clientDataJSON)))]);

@@ -6,6 +6,9 @@ and versions follow [Semantic Versioning](https://semver.org/). The version in `
 
 ## [Unreleased]
 
+### Fixed
+- Windows Hello quick unlock always failed with "Windows Hello could not verify you." even after a correct PIN, face or fingerprint: Chrome on Windows does not report the RP ID hash as sha256 of the extension ID. Keyhaven now keeps the hash the authenticator reported at setup and checks against that; an existing setup records it on its next successful unlock.
+
 ## [0.10.2] - 2026-12-01
 
 ### Changed

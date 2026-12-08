@@ -1085,11 +1085,14 @@ $('#helloSetup').addEventListener('click', async () => {
     });
     const spki = cred.response.getPublicKey?.();
     if (!spki) throw Object.assign(new Error(), { code: 'HELLO_UNSUPPORTED' });
+    const authData = cred.response.getAuthenticatorData?.();
     const r = await send('helloRegister', {
       credentialId: toB64(new Uint8Array(cred.rawId)),
       publicKey: toB64(new Uint8Array(spki)),
       alg: cred.response.getPublicKeyAlgorithm(),
       rpId: location.hostname,
+      // The authenticator's own RP ID hash: on Windows it is not always sha256(extension ID).
+      rpIdHash: authData ? toB64(new Uint8Array(authData).slice(0, 32)) : undefined,
     });
     quick = r.quick;
     paintQuickSettings();

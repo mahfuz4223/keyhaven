@@ -138,3 +138,74 @@ test('settings: weekly nudge schedules an alarm and notifies from saved counts',
   await page('setSettings', { weeklyNudge: false });
   assert.equal(await chrome.alarms.get('nudge'), undefined);
 });
+
+// ---------- Windows Hello quick unlock ----------
+
+const helloOrigin = chrome.runtime.getURL('').replace(/\/$/, '');
+const sha = async (s) => new Uint8Array(await crypto.subtle.digest('SHA-256', typeof s === 'string' ? new TextEncoder().encode(s) : s));
+const b64 = (b) => Buffer.from(b).toString('base64');
+
+function rawSigToDer(raw) {
+  const int = (v) => {
+    let i = 0;
+    while (i < v.length - 1 && v[i] === 0) i++;
+    v = v.slice(i);
+    if (v[0] & 0x80) v = new Uint8Array([0, ...v]);
+    return [0x02, v.length, ...v];
+  };
+  const body = [...int(raw.slice(0, 32)), ...int(raw.slice(32))];
+  return new Uint8Array([0x30, body.length, ...body]);
+}
+
+async function helloKey() {
+  const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  return { kp, spki: b64(new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))) };
+}
+
+/** What Windows Hello hands back for navigator.credentials.get(), signed with `kp`. */
+async function helloAssertion(kp, challengeB64, rpIdHash) {
+  const challenge = Buffer.from(challengeB64, 'base64').toString('base64url');
+  const clientDataJSON = new TextEncoder().encode(JSON.stringify({ type: 'webauthn.get', challenge, origin: helloOrigin, crossOrigin: false }));
+  const authenticatorData = new Uint8Array([...rpIdHash, 0x05, 0, 0, 0, 1]); // user present + verified
+  const signed = new Uint8Array([...authenticatorData, ...(await sha(clientDataJSON))]);
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, kp.privateKey, signed));
+  return { authenticatorData: b64(authenticatorData), clientDataJSON: b64(clientDataJSON), signature: b64(rawSigToDer(sig)) };
+}
+
+async function helloUnlockWith(kp, rpIdHash) {
+  const { challenge } = await page('helloChallenge');
+  return page('unlockHello', { assertion: await helloAssertion(kp, challenge, rpIdHash) });
+}
+
+test('Windows Hello: the RP ID hash reported at setup is the one checked, not sha256(extension ID)', async () => {
+  const { kp, spki } = await helloKey();
+  const reported = await sha(helloOrigin); // what Chrome on Windows may report instead of sha256(id)
+  await page('helloRegister', { credentialId: b64(new Uint8Array(16)), publicKey: spki, alg: -7, rpId: chrome.runtime.id, rpIdHash: b64(reported) });
+  await lock();
+  await helloUnlockWith(kp, reported);
+  assert.equal((await page('status')).unlocked, true);
+
+  await lock();
+  await assert.rejects(helloUnlockWith(kp, await sha('evil.example')), /HELLO_FAILED/);
+});
+
+test('Windows Hello: a setup saved without rpIdHash unlocks and then keeps the hash it saw', async () => {
+  const { kp, spki } = await helloKey();
+  await page('helloRegister', { credentialId: b64(new Uint8Array(16)), publicKey: spki, alg: -7, rpId: chrome.runtime.id });
+  assert.equal((await chrome.storage.local.get('quick')).quick.hello.rpIdHash, undefined);
+  await lock();
+  const reported = await sha(helloOrigin);
+  await helloUnlockWith(kp, reported);
+  assert.equal((await chrome.storage.local.get('quick')).quick.hello.rpIdHash, b64(reported));
+
+  await lock();
+  await assert.rejects(helloUnlockWith(kp, await sha(chrome.runtime.id)), /HELLO_FAILED/);
+  await helloUnlockWith(kp, reported);
+  assert.equal((await page('status')).unlocked, true);
+});
+
+test('Windows Hello: a bad rpIdHash at setup is refused', async () => {
+  const { spki } = await helloKey();
+  await assert.rejects(page('helloRegister', { credentialId: 'AA==', publicKey: spki, alg: -7, rpIdHash: 'AAAA' }), /HELLO_UNSUPPORTED/);
+  await assert.rejects(page('helloRegister', { credentialId: 'AA==', publicKey: spki, alg: -7, rpIdHash: '%%%' }), /HELLO_UNSUPPORTED/);
+});
