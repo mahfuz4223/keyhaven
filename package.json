@@ -36,7 +36,7 @@
     "@types/chrome": "0.3.10",
     "eslint": "10.17.0",
     "globals": "17.15.0",
-    "puppeteer": "26.1.0",
+    "puppeteer": "26.3.0",
     "typescript": "7.0.2"
   }
 }
